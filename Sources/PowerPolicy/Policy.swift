@@ -8,7 +8,8 @@
 //            spent at (extra watts)·√s while above the cap; refilled in `refillFactor × strictnessMinutes` at or below
 //   fade     once the budget is spent, light falls by a constant ratio per second, full to the cap in `fadeSeconds`
 //   hold     a raise during the fade is respected for holdSeconds·(1 − 0.8·cue), and half that for each raise after
-//   grace    up to graceSteps key steps above the cap: no pill stays, and the screen is dimmed back quietly
+//   grace    up to the graceSteps-th brightness-key level above the cap (learned from where presses settle): no pill
+//            stays, and the screen is dimmed back quietly
 import Foundation
 
 public struct Screen {
@@ -25,19 +26,23 @@ public struct Screen {
 
 public struct Settings {
     public var cap = 0.6                 // macOS's brightness scale, 0…1
-    public var strictnessMinutes = 3.0   // how long full brightness lasts before the fade, on a good day
+    public var strictnessMinutes = 2.0   // how long full brightness lasts before the fade, on a good day
     public var refillFactor = 3.0        // a spent budget refills in this many times the strictness
-    public var fadeSeconds = 120.0       // full to the cap
+    public var fadeSeconds = 60.0        // full to the cap
     public var holdSeconds = 30.0        // how long a raise during the fade is respected, at the smallest cue
-    public var graceSteps = 1.0          // the grace zone: this many brightness-key steps above the cap (0: no zone)
-    public var keyStep = 1.0 / 16        // one press of a brightness key, on macOS's scale
+    public var graceSteps = 1.0          // the grace zone: this many brightness-key levels above the cap (0: no zone)
+    public var keyStep = 1.0 / 16        // one press of a brightness key, until the levels the keys land on are learned
     public init() {}
 }
 
 public struct Policy {
     public var screen: Screen
     public var settings: Settings
-    public init(screen: Screen = Screen(), settings: Settings = Settings()) { self.screen = screen; self.settings = settings }
+    /// The levels the brightness keys land on, learned (KeyLevels.trusted); empty until learned.
+    public var keyLevels: [Double]
+    public init(screen: Screen = Screen(), settings: Settings = Settings(), keyLevels: [Double] = []) {
+        self.screen = screen; self.settings = settings; self.keyLevels = keyLevels
+    }
 
     var cap: Double { settings.cap }
     var extraAtFull: Double { max(screen.watts(1) - screen.watts(cap), 1e-9) }
@@ -56,13 +61,26 @@ public struct Policy {
         return max(1, r / h)
     }
     public func cue(level: Double, scarcity s: Double) -> Double { min(1, excess(level) * sqrt(max(s, 1))) }
-    /// Above the cap but by so little (at most graceSteps key steps) that no pill stays. It is measured in key steps
-    /// from the cap, not by the cue: scarcity grows as the battery drains (about 2 at half charge), so a zone scaled by
+    /// The top of the grace zone: the graceSteps-th key level above the cap. With no learned level above the cap, it is
+    /// graceSteps × keyStep above it. Key levels are learned because the step is not the system's: an app that takes
+    /// over the brightness keys can space them differently, and the cap need not sit on one.
+    public var graceTop: Double {
+        let n = Int(settings.graceSteps.rounded())
+        guard n > 0 else { return cap }
+        let above = keyLevels.filter { $0 > cap + 0.004 }.sorted()
+        if above.count >= n { return above[n - 1] }
+        if let last = above.last {   // some learned, not enough: count on from the last at keyStep
+            return last + Double(n - above.count) * settings.keyStep
+        }
+        return cap + settings.graceSteps * settings.keyStep
+    }
+    /// Above the cap but by so little (at most the graceSteps-th key level above it) that no pill stays. It is counted
+    /// in key levels, not by the cue: scarcity grows as the battery drains (about 2 at half charge), so a zone scaled by
     /// it would be empty for most of a day on battery; and a share of the power above the cap would hold a different
     /// number of key steps at each cap. `margin` (0…1) shrinks the zone, for a pill that is already up.
     public func inGrace(level: Double, margin: Double = 1) -> Bool {
         let over = level - cap
-        return over > 0.004 && over <= settings.graceSteps * settings.keyStep * margin + 1e-6
+        return over > 0.004 && over <= (graceTop - cap) * margin + 0.002
     }
 
     /// What the budget holds, in Wh.
@@ -134,5 +152,37 @@ public struct IdleLearner {
         guard samples.count >= 30 else { return nil }
         let v = samples.map(\.1).sorted()
         return v[Int(Double(v.count - 1) * min(max(percentile, 0), 1))]
+    }
+}
+
+/// The levels the brightness keys land on, learned from where the person's own presses settle. A level is trusted once
+/// it has been seen `trustCount` times (a key press lands on the same level every time; a dragged slider almost never
+/// does) and is forgotten when not seen for `forgetDays`, so a change of step (another app taking over the keys, a
+/// system update) replaces the old levels by itself.
+public struct KeyLevels {
+    public struct Level: Equatable {
+        public var level: Double; public var count: Int; public var last: Date
+        public init(level: Double, count: Int, last: Date) { self.level = level; self.count = count; self.last = last }
+    }
+    public private(set) var levels: [Level]
+    public var tolerance = 0.002
+    public var trustCount = 3
+    public var forgetDays = 60.0
+    public init(levels: [Level] = []) { self.levels = levels }
+    public mutating func observe(_ level: Double, at date: Date = Date()) {
+        guard level.isFinite, level >= 0, level <= 1 else { return }
+        levels.removeAll { date.timeIntervalSince($0.last) > forgetDays * 86400 }
+        if let i = levels.firstIndex(where: { abs($0.level - level) <= tolerance }) {
+            levels[i].count += 1; levels[i].last = date
+        } else {
+            levels.append(Level(level: level, count: 1, last: date))
+            if levels.count > 200 {   // slider positions that never repeat: drop the least seen
+                levels.sort { ($0.count, $0.last) > ($1.count, $1.last) }; levels.removeLast(levels.count - 200)
+            }
+        }
+    }
+    public func trusted(at date: Date = Date()) -> [Double] {
+        levels.filter { $0.count >= trustCount && date.timeIntervalSince($0.last) <= forgetDays * 86400 }
+            .map(\.level).sorted()
     }
 }

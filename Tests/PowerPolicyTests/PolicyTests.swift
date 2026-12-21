@@ -2,23 +2,30 @@ import PowerPolicy
 import XCTest
 
 final class PolicyTests: XCTestCase {
-    // The defaults, measured on a 13-inch MacBook Air M4, with the cap pinned at 0.5 so the reference numbers below
-    // stay fixed; testEveryTimeFollowsTheCap checks the same rules at other caps.
-    let p: Policy = { var q = Policy(); q.settings.cap = 0.5; return q }()
+    // The defaults, measured on a 13-inch MacBook Air M4, with the cap, the strictness and the fade pinned (0.5, 3 min,
+    // 120 s) so the reference numbers below stay fixed; testEveryTimeFollowsTheCap checks the rules at the defaults.
+    let p: Policy = {
+        var q = Policy(); q.settings.cap = 0.5; q.settings.strictnessMinutes = 3; q.settings.fadeSeconds = 120; return q
+    }()
     let step = 0.5 + 1.0 / 16
 
-    func testTheDefaultCapIsSixtyPercent() { XCTAssertEqual(Policy().settings.cap, 0.6) }
+    func testTheDefaults() {
+        let s = Policy().settings
+        XCTAssertEqual(s.cap, 0.6); XCTAssertEqual(s.strictnessMinutes, 2); XCTAssertEqual(s.fadeSeconds, 60)
+    }
 
     func testEveryTimeFollowsTheCap() {
         for c in [0.3, 0.5, 0.6, 0.75] {
             var q = Policy(); q.settings.cap = c
             XCTAssertEqual(q.excess(c), 0, "cap \(c)"); XCTAssertEqual(q.excess(1), 1, accuracy: 1e-9)
-            XCTAssertEqual(q.secondsToFade(spentWh: 0, at: 1, scarcity: 1)!, 180, accuracy: 0.5, "cap \(c)")
+            let strict = q.settings.strictnessMinutes * 60
+            XCTAssertEqual(q.secondsToFade(spentWh: 0, at: 1, scarcity: 1)!, strict, accuracy: 0.5, "cap \(c)")
             XCTAssertNil(q.secondsToFade(spentWh: 0, at: c, scarcity: 1))
-            XCTAssertEqual(q.spend(q.budgetWh, at: c, scarcity: 1, for: 540), 0, accuracy: 1e-9, "cap \(c)")
+            XCTAssertEqual(q.spend(q.budgetWh, at: c, scarcity: 1, for: strict * q.settings.refillFactor), 0,
+                           accuracy: 1e-9, "cap \(c)")
             var level = 1.0, t = 0.0
             while level > c + 1e-6 && t < 1000 { level = q.fade(level, for: 1); t += 1 }
-            XCTAssertEqual(t, 120, accuracy: 2, "cap \(c)")
+            XCTAssertEqual(t, q.settings.fadeSeconds, accuracy: 2, "cap \(c)")
             XCTAssertEqual(q.referenceHours(fullWh: 42, idleWatts: 3.57), 42 / (3.57 + q.screen.watts(c)), accuracy: 1e-9)
             XCTAssertTrue(q.inGrace(level: c + 1.0 / 16), "cap \(c)")          // one key step over is in the zone
             XCTAssertFalse(q.inGrace(level: c + 2.0 / 16), "cap \(c)")         // two are not
@@ -128,5 +135,32 @@ final class PolicyTests: XCTestCase {
         XCTAssertEqual(l.idleWatts!, 19, accuracy: 1)
         l.add(500, at: now.addingTimeInterval(8 * 86400))   // a week later the old samples are gone
         XCTAssertNil(l.idleWatts)
+    }
+
+    func testKeyLevelsAreTrustedAfterThreeSettlesAndForgottenWhenUnused() {
+        var k = KeyLevels()
+        let t0 = Date()
+        k.observe(0.67, at: t0); k.observe(0.6705, at: t0); XCTAssertEqual(k.trusted(at: t0), [])
+        k.observe(0.6698, at: t0); XCTAssertEqual(k.trusted(at: t0).count, 1)          // three settles: trusted
+        k.observe(0.6312, at: t0)                                                       // a slider position, once
+        XCTAssertEqual(k.trusted(at: t0).count, 1)
+        XCTAssertTrue(k.trusted(at: t0.addingTimeInterval(61 * 86400)).isEmpty)        // unused for 60 days: forgotten
+        k.observe(0.7, at: t0.addingTimeInterval(61 * 86400))
+        XCTAssertFalse(k.levels.contains { abs($0.level - 0.67) < 0.01 })              // and dropped on the next press
+    }
+    func testTheGraceZoneEndsAtTheFirstLearnedKeyLevelAboveTheCap() {
+        let measured = (0...12).map { 1 - Double($0) * 0.0825 }                         // one key step = 8.25 points
+        var q = Policy(keyLevels: measured); q.settings.cap = 0.6
+        XCTAssertEqual(q.graceTop, 0.67, accuracy: 1e-9)
+        XCTAssertTrue(q.inGrace(level: 0.67))                                           // one press over: quiet
+        XCTAssertFalse(q.inGrace(level: 0.7525))                                        // two: not
+        q.settings.graceSteps = 2; XCTAssertTrue(q.inGrace(level: 0.7525))
+        q.settings.graceSteps = 0; XCTAssertFalse(q.inGrace(level: 0.67))
+        var r = Policy(keyLevels: measured); r.settings.cap = 0.67                     // a cap on a key level
+        XCTAssertTrue(r.inGrace(level: 0.7525)); XCTAssertFalse(r.inGrace(level: 0.67))
+        var u = Policy(); u.settings.cap = 0.6                                         // nothing learned: keyStep
+        XCTAssertEqual(u.graceTop, 0.6 + 1.0 / 16, accuracy: 1e-9)
+        var v = Policy(keyLevels: [0.67]); v.settings.cap = 0.6; v.settings.graceSteps = 2
+        XCTAssertEqual(v.graceTop, 0.67 + 1.0 / 16, accuracy: 1e-9)                    // one learned, then keyStep
     }
 }

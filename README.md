@@ -27,19 +27,20 @@ Log: `~/Library/Logs/pupillary.log` (or `PUPILLARY_LOG`).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `cap` | 0.6 | the battery cap, on macOS's brightness scale (0 to 1; the keys step by 1/16) |
-| `strictnessMinutes` | 3 | how long full brightness lasts before the fade, with a full battery at rest |
+| `cap` | 0.6 | the battery cap, on macOS's brightness scale (0 to 1) |
+| `strictnessMinutes` | 2 | how long full brightness lasts before the fade, with a full battery at rest |
 | `refillFactor` | 3 | a spent budget refills in this many times the strictness |
-| `fadeSeconds` | 120 | how long the fade takes from full to the cap |
+| `fadeSeconds` | 60 | how long the fade takes from full to the cap |
 | `holdSeconds` | 30 | how long a raise during the fade is respected, at the smallest cue |
-| `graceSteps` | 1 | the grace zone: up to this many key steps above the cap, no pill stays and the screen dims back quietly (0 turns it off) |
+| `graceSteps` | 1 | the grace zone: up to this many brightness-key levels above the cap (learned from where your presses settle), no pill stays and the screen dims back quietly (0 turns it off) |
+| `keyStep` | 1/16 | the size of one key press, used only until the levels the keys land on are learned |
 | `silent` | false | `true`: no pill, sound or announcement at all; the dimming runs as usual |
 | `screenWattsAtFull`, `screenGamma` | 6.56, 2.2 | the screen's power: `screenWattsAtFull × level^screenGamma` above its dimmest |
 | `screenContentFactor` | 1 | scales a screen curve measured with other than worst-case content |
 | `restWattsDefault` | 5 W less the screen at 0.5 | the rest of the Mac's usual draw, until the helper has learned it (a week of use) |
 
-The helper keeps its own state in `brightness-by-power.json` and the idle draw it has learned in
-`brightness-by-power-idle.json`.
+The helper keeps its own state in `brightness-by-power.json`, the idle draw it has learned in
+`brightness-by-power-idle.json`, and the levels the brightness keys land on in `brightness-by-power-keylevels.json`.
 
 The screen defaults were measured on a 13-inch MacBook Air M4 (Mac16,12). On any other Mac run the calibration.
 

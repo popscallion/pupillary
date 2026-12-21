@@ -26,6 +26,7 @@ let state = StateFile(name: "brightness-by-power")
 var settingsFile = StateFile(name: "brightness-by-power-settings")
 var calibration = StateFile(name: "brightness-by-power-calibration")
 let idleFile = StateFile(name: "brightness-by-power-idle")
+let keyFile = StateFile(name: "brightness-by-power-keylevels")
 
 /// The rule, rebuilt from the settings and the calibration (calibration first; then the settings; then the defaults,
 /// measured on a 13-inch MacBook Air M4, Mac16,12: README "Settings").
@@ -43,9 +44,10 @@ var policy: Policy {
     s.refillFactor = set("refillFactor", s.refillFactor)
     s.fadeSeconds = set("fadeSeconds", s.fadeSeconds)
     s.holdSeconds = set("holdSeconds", s.holdSeconds)
+    s.keyStep = min(set("keyStep", s.keyStep), 1)
     let g = settingsFile.double("graceSteps", default: s.graceSteps); s.graceSteps = g.isFinite && g >= 0 ? min(g, 16) : s.graceSteps
     return Policy(screen: Screen(wattsAtFull: cal("screenWattsAtFull", 6.56), gamma: cal("screenGamma", 2.2),
-                                 contentFactor: set("screenContentFactor", 1)), settings: s)
+                                 contentFactor: set("screenContentFactor", 1)), settings: s, keyLevels: keyLevels.trusted())
 }
 var cap: Double { policy.settings.cap }
 /// The rest of the Mac at rest, before any learning: the whole Mac measured at about 5 W at rest with the screen at 0.5,
@@ -63,6 +65,30 @@ var learner: IdleLearner = {
     l.percentile = 0.5
     return l
 }()
+
+/// The levels the brightness keys land on, learned from the person's own presses (KeyLevels).
+var keyLevels = KeyLevels(levels: ((keyFile["levels"] as? [[Double]]) ?? []).compactMap {
+    $0.count == 3 ? KeyLevels.Level(level: $0[0], count: Int($0[1]), last: Date(timeIntervalSince1970: $0[2])) : nil
+})
+func saveKeyLevels() {
+    keyFile["levels"] = keyLevels.levels.map { [$0.level, Double($0.count), $0.last.timeIntervalSince1970] }; keyFile.save()
+}
+var pressSettling = false   // a change by hand has been seen and the level has not yet held still
+
+/// Where a press by hand settles, on any power source: the first reading after it that has not moved since the one
+/// before (a press slides for about a quarter of a second, and ticks are half a second apart) and that this helper did
+/// not set. Called before `lastLevel` moves on.
+func learnKeyLevel(_ l: Double?, idle: Double) {
+    guard let l, let prev = lastLevel else { return }
+    let moved = abs(prev - l) > 0.003
+    if moved && !ours(l) && idle < 2 && prevIdle < 30 { pressSettling = true; return }
+    guard pressSettling, !moved else { return }
+    pressSettling = false
+    guard abs(prev - l) < 0.0005, !ours(l) else { return }
+    let before = keyLevels.trusted()
+    keyLevels.observe(l); saveKeyLevels()
+    if keyLevels.trusted() != before { Log.line("key levels now \(keyLevels.trusted().map(f4))") }
+}
 
 func f4(_ v: Double) -> String { String(format: "%.4f", v) }
 
@@ -188,6 +214,7 @@ func tick() {
     let idle = Mac.idleSeconds(); defer { prevIdle = idle }
     let l = Mac.brightness()
     if let l { history.append((now, l)); history.removeAll { $0.0 < now.addingTimeInterval(-360) } }
+    learnKeyLevel(l, idle: idle)
     let p = policy
     defer { lastLevel = l }
     guard state["source"] as? String == "battery", Mac.powerSource() == "battery", let l else {

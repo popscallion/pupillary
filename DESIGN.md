@@ -61,13 +61,13 @@ anyway. Minutes, shares of the drain and percentages all go quiet exactly when t
 
 ## Dimming
 
-- Above the cap a budget of extra screen energy is spent, sized so full brightness lasts `strictnessMinutes` (3) on a
+- Above the cap a budget of extra screen energy is spent, sized so full brightness lasts `strictnessMinutes` (2) on a
   good day; it is spent faster by √s, so the fade comes sooner when battery is short. A time before acting gives the
   person the chance to dim first, which is what trains.
-- At or below the cap the budget refills in `refillFactor` × the strictness (9 minutes). A refill that took an hour made
+- At or below the cap the budget refills in `refillFactor` × the strictness (6 minutes). A refill that took an hour made
   any raise in that hour fade within seconds.
 - Once spent, the screen fades smoothly to the cap: light falls by a constant ratio each second, from full to the cap
-  in `fadeSeconds` (120), so a fade from a lower level is shorter at the same perceived speed. It goes all the way to
+  in `fadeSeconds` (60), so a fade from a lower level is shorter at the same perceived speed. It goes all the way to
   the cap. Stepping one key at a time, and steps proportional to the excess, were dropped: a constant-rate fade already
   lasts longer the higher it starts.
 - For `holdSeconds` after the budget was last found spent it still counts as spent, so a small raise just after the
@@ -75,18 +75,25 @@ anyway. Minutes, shares of the drain and percentages all go quiet exactly when t
 - A raise during the fade is respected for `holdSeconds` × (1 − 0.8 · cue), 30 s at the smallest cue and 6 s at the
   largest; each further raise in the same fade gets half the hold before it (a press ramping over two readings counts
   once, and a new hold never shortens a running one), so pressing repeatedly is not a free pin.
-- The grace zone: up to `graceSteps` (1) brightness-key steps above the cap, whatever the battery and whatever the cap.
-  It is counted in key steps from the cap, not by the cue: scarcity grows as the battery drains (about 2 at half charge,
-  with nothing unusual drawing), so a zone scaled by it held a whole key step only above about three-quarters charge
-  and was empty most of a day on battery. A share of the screen power above the cap was tried next, and held one key
-  step at a cap of 0.5 but not at 0.6, since steps cost more power higher up. There no pill stays and
-  no sound plays; 3 s after the last change the screen fades back to the cap at the fade's rate, which takes about 20 s
-  from one step over, slow enough to read as settling. The budget is still spent there. It is where most of the noise
-  came from: auto-brightness or a restored level landing just over the cap popped the pill up unasked. A raise by hand
-  back into the zone within `holdSeconds` of a quiet fade is taken as meant: the pill stays and the budget runs as
-  anywhere above the cap. Once the pill is up it stays until the level falls a fifth of a step below the zone's edge (unless the
-  person lowered it), so small changes nobody made (auto-brightness near the edge) do not make it flicker. A fade that started above the zone
-  carries on through it, the pill fading away as it enters. A pause pins the level in the zone too.
+- The grace zone: from the cap up to the first key level above it (`graceSteps`, 1), whatever the battery and the cap.
+  It is counted in key levels, not by the cue: scarcity grows as the battery drains (about 2 at half charge, with
+  nothing unusual drawing), so a zone scaled by it held a whole key step only above about three-quarters charge and was
+  empty most of a day on battery. A share of the screen power above the cap was tried next, and held one key step at a
+  cap of 0.5 but not at 0.6. A fixed step of 1/16 was tried after that, and was wrong on the reference Mac: an app that
+  takes over the brightness keys (there, one with its own combined hardware-and-software brightness scale) stepped them
+  8.25 points apart, evenly from full to the bottom (MEASURED by a press-by-press sweep), so the first key level above a
+  0.6 cap was 0.67, 7 points over. So the key levels are learned: where each of the person's own presses settles is
+  noted, a level is trusted once seen three times (a key press lands on the same level every time; a dragged slider
+  almost never does), and a level not seen for 60 days is forgotten, so a change of step replaces the old levels by
+  itself. Until a level above the cap is trusted, the zone is `keyStep` (1/16, the system's own step) per level. The
+  cap need not sit on a key level. In the zone no pill stays and no sound plays; 3 s after the last change the screen
+  fades back to the cap at the fade's rate, which takes about 13 s from one step over a 0.6 cap, slow enough to read as
+  settling. The budget is still spent there. It is where most of the noise came from: auto-brightness or a restored
+  level landing just over the cap popped the pill up unasked. A raise by hand back into the zone within `holdSeconds` of
+  a quiet fade is taken as meant: the pill stays and the budget runs as anywhere above the cap. Once the pill is up it
+  stays until the level falls a fifth of the zone below its edge (unless the person lowered it), so small changes nobody
+  made (auto-brightness near the edge) do not make it flicker. A fade that started above the zone carries on through
+  it, the pill fading away as it enters. A pause pins the level in the zone too.
 - A sleep refills the budget for its whole length; on the charger nothing is spent.
 - A change counts as the person's own when someone was at the Mac at that moment and a moment before: macOS restoring
   the level after its idle dim comes on the first input after a long idle, so it does not count (no sound, no hold).
@@ -120,7 +127,7 @@ anyway. Minutes, shares of the drain and percentages all go quiet exactly when t
 ## Files
 
 The helper writes its own state (`~/.config/brightness-by-power.json`) and the learned idle draw
-(`brightness-by-power-idle.json`); it never writes the settings (`brightness-by-power-settings.json`), so a person's
+(`brightness-by-power-idle.json`) and the levels the keys land on (`brightness-by-power-keylevels.json`); it never writes the settings (`brightness-by-power-settings.json`), so a person's
 edit is never undone, and it reads them every minute. `calibrate` writes `brightness-by-power-calibration.json`, which
 wins over the settings for the screen curve. A value that is not a positive number falls back to its default.
 
@@ -129,13 +136,14 @@ wins over the settings for the screen curve. A value that is not a positive numb
 Times and rates come from the cap, the screen curve and six settings (`cap`, `strictnessMinutes`, `refillFactor`,
 `fadeSeconds`, `holdSeconds`, `graceSteps`); none is written into the rule. Changing the cap moves the budget, the fade's
 rate, the reference and the grace zone with it, so full brightness still lasts the strictness, the fade from full still
-takes `fadeSeconds`, a spent budget still refills in `refillFactor` × the strictness, and the zone is still one key step
-(a test checks all of these at several caps). The default cap is 0.6. The one figure that does not follow the cap is
+takes `fadeSeconds`, a spent budget still refills in `refillFactor` × the strictness, and the zone still ends at the
+first key level above the cap (a test checks all of these at several caps). The defaults are a cap of 0.6, a strictness
+of 2 minutes and a 60 s fade, chosen for a slightly firmer nudge than the first 3 minutes and 120 s. The one figure that does not follow the cap is
 the rest of the Mac's draw before it is learned, which was measured with the screen at 0.5. Values measured on one Mac are defaults with their source named, overridable in the settings file.
 
 ## Not yet measured
 
 Whether the screen takes fine brightness levels smoothly or in coarse steps (decides whether the fade looks smooth; each
-half-second step of the fade changes light by about 0.6%, under the 1 to 2% the eye usually notices); whether
+half-second step of the 60 s fade changes light by about 0.9%, under the 1 to 2% the eye usually notices); whether
 auto-brightness and the quiet fade pull against each other;
 how the frosted pill reads over dark and busy backgrounds; whether content changes the reference Mac's screen power.
