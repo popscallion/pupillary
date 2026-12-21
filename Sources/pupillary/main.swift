@@ -5,12 +5,13 @@
 //   after wake. The battery level it saves is never above the cap.
 // - On battery, above the cap, a fixed-size gauge shows the time left; its colored part is the cue (PowerPolicy),
 //   green to amber to red. Above the cap a budget is spent; once spent, the screen fades to the cap. A raise during the
-//   fade is held for a while; the pause button pins the brightness until the Mac is plugged in. Lowering brightness to
-//   the cap by hand earns a green fade-out.
-// - Just above the cap (the grace zone, e below graceExcess) no gauge stays: a change by hand shows it for 1.5 s, and
+//   fade is held for a while; the pause button pins the brightness until the Mac is plugged in.
+// - Just above the cap (the grace zone, up to graceSteps key steps) no gauge stays: a change by hand shows it for 1.5 s, and
 //   3 s after the last change the screen is dimmed back to the cap at the fade's rate, with nothing shown. Raised back
 //   into the zone by hand within holdSeconds of that, the level is taken as meant: the gauge stays and the budget runs.
 //   At or below the cap, a change by hand shows the gauge for 1.5 s too.
+// - Silent (`silent: true` in the settings): no gauge, no sound and no announcements; the budget, the fade and the
+//   quiet fade run as usual.
 // - `pupillary calibrate` measures this Mac's screen at its worst case (Calibrate.swift).
 // Files in ~/.config: brightness-by-power.json (the helper's state, written by it), brightness-by-power-settings.json
 // (settings, written only by a person, read every minute), brightness-by-power-idle.json (the learned idle draw) and
@@ -42,14 +43,14 @@ var policy: Policy {
     s.refillFactor = set("refillFactor", s.refillFactor)
     s.fadeSeconds = set("fadeSeconds", s.fadeSeconds)
     s.holdSeconds = set("holdSeconds", s.holdSeconds)
-    let g = settingsFile.double("graceExcess", default: s.graceExcess); s.graceExcess = g.isFinite && g >= 0 ? min(g, 1) : s.graceExcess
+    let g = settingsFile.double("graceSteps", default: s.graceSteps); s.graceSteps = g.isFinite && g >= 0 ? min(g, 16) : s.graceSteps
     return Policy(screen: Screen(wattsAtFull: cal("screenWattsAtFull", 6.56), gamma: cal("screenGamma", 2.2),
                                  contentFactor: set("screenContentFactor", 1)), settings: s)
 }
 var cap: Double { policy.settings.cap }
-/// The rest of the Mac at rest, before any learning: the whole Mac measured at about 5 W at the cap at rest, minus the
-/// screen's share there (measured on the reference Mac, DESIGN.md).
-var restDefault: Double { settingsFile.double("restWattsDefault", default: max(5 - policy.screen.watts(cap), 1.5)) }
+/// The rest of the Mac at rest, before any learning: the whole Mac measured at about 5 W at rest with the screen at 0.5,
+/// minus the screen's share there (measured on the reference Mac, DESIGN.md). A measurement, so it does not follow the cap.
+var restDefault: Double { settingsFile.double("restWattsDefault", default: max(5 - policy.screen.watts(0.5), 1.5)) }
 
 // Dimming state, kept in the file so a restart keeps it. Plugging in clears it.
 var spentWh: Double { get { state.double("spentWh", default: 0) } set { state["spentWh"] = newValue } }
@@ -145,6 +146,19 @@ func fallbackRest(_ loadW: Double, level: Double) -> Double {
 // MARK: the gauge and the fade
 
 let gauge = Gauge()
+/// No cue at all (`silent: true` in the settings, read every minute): the gauge stays hidden and nothing is heard or
+/// announced, while the dimming runs as usual. A pause made before going silent lasts until the Mac is plugged in.
+var silent: Bool { (settingsFile["silent"] as? Bool) ?? false }
+/// Everything the person sees or hears goes through here, so silence is one check.
+enum Cue {
+    static func show(_ text: String, used: Double, color: NSColor, button: Banner.Button? = nil, on screen: NSScreen?) {
+        if silent { gauge.hide(); return }
+        gauge.show(text, used: used, color: color, button: button, on: screen)
+    }
+    static func hide() { gauge.hide() }
+    static func announce(_ text: String) { if !silent { gauge.announce(text) } }
+    static func sound() { if !silent { NSSound(named: "Basso")?.play() } }
+}
 var lastTick = Date()
 var lastLevel: Double?
 var lastSet: Double?          // the level this helper last set, to tell its own changes from anyone else's
@@ -158,7 +172,6 @@ var lastSpent = Date.distantPast   // when the budget was last found spent: a ra
 var band = -1
 var lastPress = Date.distantPast   // the last change made by hand: the gauge shows for flashSeconds after it
 var lastOther = Date.distantPast   // the last change not made by this helper: the quiet fade waits settleSeconds after it
-var rewardUntil = Date.distantPast // the green fade-out is playing; no brief gauge over it
 var lastQuiet = Date.distantPast   // the last step of a quiet fade
 var quiet = false                  // a quiet fade is under way (for the log)
 var graceMeant = false             // raised back into the grace zone by hand just after a quiet fade: treated as above it
@@ -181,7 +194,7 @@ func tick() {
         // On the charger nothing shows; with the display asleep the budget refills for the whole time.
         if over { Log.line("gauge hidden (\(l.map(f4) ?? "display asleep"))") }
         spentWh = p.spend(spentWh, at: cap, scarcity: 1, for: elapsed)
-        over = false; quiet = false; graceMeant = false; gauge.hide(); return
+        over = false; quiet = false; graceMeant = false; Cue.hide(); return
     }
     let changedByOther = (lastLevel.map { abs($0 - l) > 0.003 } ?? false) && !ours(l)
     // The person's own press: someone was at the Mac at this tick and the one before (macOS restoring the level after
@@ -193,38 +206,37 @@ func tick() {
     let s = p.scarcity(referenceHours: ref, hoursLeft: hoursAtCap)
     let cue = p.cue(level: l, scarcity: s)
     let text = hours.map { Terse.duration($0 * 3600) } ?? "–"
-    let flashing = now.timeIntervalSince(lastPress) < flashSeconds && now >= rewardUntil
+    let flashing = now.timeIntervalSince(lastPress) < flashSeconds
     /// The brief gauge after a change by hand (no button: it is gone before it could be pressed).
-    func flash() { gauge.show(text, used: cue, color: Scale.color(cue), on: Mac.builtInDisplay().flatMap(NSScreen.showing)) }
+    func flash() { Cue.show(text, used: cue, color: Scale.color(cue), on: Mac.builtInDisplay().flatMap(NSScreen.showing)) }
 
     guard l > cap + 0.004 else {
         if over {
-            if byUser { gauge.fadeOut(Scale.color(0), over: 1); rewardUntil = now.addingTimeInterval(flashSeconds + 0.1) } else { gauge.hide() }
-            gauge.announce("Brightness back at the battery cap")
+            Cue.hide()
+            Cue.announce("Brightness back at the battery cap")
             Log.line("back at the cap (\(f4(l)), \(byUser ? "by hand" : fadedByUs ? "the fade" : "not by hand"))")
-        } else if flashing { flash() } else { gauge.hide() }
+        } else if flashing { flash() } else { Cue.hide() }
         spentWh = p.spend(spentWh, at: l, scarcity: s, for: elapsed)
         if fading { fading = false; Log.line("fade reached the cap") }
         if quiet { quiet = false; Log.line("quiet fade reached the cap") }
         over = false; fadedByUs = false; holdUntil = nil; holds = 0; band = -1; graceMeant = false
         return
     }
-    // The grace zone. Once the gauge is up, it stays until e is a fifth below the edge, so small changes the person did
-    // not make (auto-brightness near the edge) do not make it flicker; a change by hand uses the edge itself.
+    // The grace zone. Once the gauge is up, it stays until the level is a fifth of the zone below its edge, so small
+    // changes the person did not make (auto-brightness near the edge) do not make it flicker; a change by hand uses the
+    // edge itself.
     if byUser, let prev = lastLevel, l > prev, p.inGrace(level: l),
        now.timeIntervalSince(lastQuiet) < p.settings.holdSeconds, !graceMeant {
         graceMeant = true; Log.line("raised back into the grace zone by hand at \(f4(l)): taken as meant")
     }
-    var edge = p.settings.graceExcess
-    if over && !byUser { edge *= 0.8 }
-    if !graceMeant && p.excess(l) > 0 && p.excess(l) < edge {
+    if !graceMeant && p.inGrace(level: l, margin: over && !byUser ? 0.8 : 1) {
         if over {
             over = false; band = -1
-            gauge.announce("Brightness just above the battery cap")
+            Cue.announce("Brightness just above the battery cap")
             Log.line("into the grace zone at \(f4(l)) (\(byUser ? "by hand" : fadedByUs ? "the fade" : "not by hand"))")
         }
         if fading { fading = false; Log.line("fade handed to the quiet fade at \(f4(l))") }
-        if flashing { flash() } else { gauge.hide() }
+        if flashing { flash() } else { Cue.hide() }
         spentWh = p.spend(spentWh, at: l, scarcity: s, for: elapsed)
         let held = holdUntil.map { now < $0 } ?? false
         if !paused && !held && now.timeIntervalSince(lastOther) >= settleSeconds {
@@ -237,8 +249,8 @@ func tick() {
     if quiet { quiet = false; Log.line("quiet fade stopped at \(f4(l))") }
     if !over {
         over = true; fadedByUs = false
-        if byUser && !graceMeant { NSSound(named: "Basso")?.play() }
-        gauge.announce("Brightness above the battery cap")
+        if byUser && !graceMeant { Cue.sound() }
+        Cue.announce("Brightness above the battery cap")
         Log.line("over the cap at \(f4(l)) (\(byUser ? "by hand" : "not by hand")); scarcity \(f4(s)), cue \(f4(cue)), budget spent \(f4(spentWh)) of \(f4(p.budgetWh)) Wh")
     }
     let screen = Mac.builtInDisplay().flatMap(NSScreen.showing)
@@ -247,11 +259,11 @@ func tick() {
     let raw = cue < edges[0] ? 0 : cue < edges[1] ? 1 : 2
     if band < 0 { band = raw } else if raw != band {
         let edge = edges[min(raw, band)]
-        if abs(cue - edge) > 0.05 { band = raw; gauge.announce(["Green", "Amber", "Red"][raw]) }
+        if abs(cue - edge) > 0.05 { band = raw; Cue.announce(["Green", "Amber", "Red"][raw]) }
     }
 
     if paused {
-        gauge.show(text, used: cue, color: Scale.color(cue), button: .init(symbol: "pin.fill", name: "Resume dimming") {
+        Cue.show(text, used: cue, color: Scale.color(cue), button: .init(symbol: "pin.fill", name: "Resume dimming") {
             paused = false; Log.line("dimming resumed") }, on: screen)
         return
     }
@@ -275,7 +287,7 @@ func tick() {
         if !fading { fading = true; Log.line("fade started at \(f4(l))") }
     }
     if fading && !spent { fading = false; Log.line("fade stopped at \(f4(l))") }
-    gauge.show(text, used: cue, color: Scale.color(cue), button: .init(symbol: "pause.fill", name: "Pause dimming until plugged in") {
+    Cue.show(text, used: cue, color: Scale.color(cue), button: .init(symbol: "pause.fill", name: "Pause dimming until plugged in") {
         paused = true; Log.line("dimming paused until plugged in") }, on: screen)
 }
 

@@ -8,7 +8,7 @@
 //            spent at (extra watts)·√s while above the cap; refilled in `refillFactor × strictnessMinutes` at or below
 //   fade     once the budget is spent, light falls by a constant ratio per second, full to the cap in `fadeSeconds`
 //   hold     a raise during the fade is respected for holdSeconds·(1 − 0.8·cue), and half that for each raise after
-//   grace    just above the cap, while e is below graceExcess: no pill stays, and the screen is dimmed back quietly
+//   grace    up to graceSteps key steps above the cap: no pill stays, and the screen is dimmed back quietly
 import Foundation
 
 public struct Screen {
@@ -24,12 +24,13 @@ public struct Screen {
 }
 
 public struct Settings {
-    public var cap = 0.5                 // macOS's brightness scale, 0…1
+    public var cap = 0.6                 // macOS's brightness scale, 0…1
     public var strictnessMinutes = 3.0   // how long full brightness lasts before the fade, on a good day
     public var refillFactor = 3.0        // a spent budget refills in this many times the strictness
     public var fadeSeconds = 120.0       // full to the cap
     public var holdSeconds = 30.0        // how long a raise during the fade is respected, at the smallest cue
-    public var graceExcess = 0.1         // below this e, a level above the cap is in the grace zone (0: no zone)
+    public var graceSteps = 1.0          // the grace zone: this many brightness-key steps above the cap (0: no zone)
+    public var keyStep = 1.0 / 16        // one press of a brightness key, on macOS's scale
     public init() {}
 }
 
@@ -55,11 +56,13 @@ public struct Policy {
         return max(1, r / h)
     }
     public func cue(level: Double, scarcity s: Double) -> Double { min(1, excess(level) * sqrt(max(s, 1))) }
-    /// Above the cap but by so little (e below graceExcess) that no pill stays: about one brightness-key step. It is
-    /// measured on the brightness alone, not the cue: scarcity grows as the battery drains (about 2 at half charge), so
-    /// a zone scaled by it would be empty for most of a day on battery.
-    public func inGrace(level: Double) -> Bool {
-        let e = excess(level); return e > 0 && e < settings.graceExcess
+    /// Above the cap but by so little (at most graceSteps key steps) that no pill stays. It is measured in key steps
+    /// from the cap, not by the cue: scarcity grows as the battery drains (about 2 at half charge), so a zone scaled by
+    /// it would be empty for most of a day on battery; and a share of the power above the cap would hold a different
+    /// number of key steps at each cap. `margin` (0…1) shrinks the zone, for a pill that is already up.
+    public func inGrace(level: Double, margin: Double = 1) -> Bool {
+        let over = level - cap
+        return over > 0.004 && over <= settings.graceSteps * settings.keyStep * margin + 1e-6
     }
 
     /// What the budget holds, in Wh.

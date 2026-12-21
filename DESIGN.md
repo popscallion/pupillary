@@ -10,7 +10,7 @@ the banner ever shows. Every choice below is judged by that. A good cue is consi
 at least the same), immediate (it moves on the key press, not after a timer), and stronger when battery is scarce
 (the Mac working hard, or little charge left), never weaker.
 
-That rules out showing the physical cost. On the reference Mac, one key step over the cap costs about 36 minutes of
+That rules out showing the physical cost. On the reference Mac, with a cap of 0.5, one key step over it costs about 36 minutes of
 battery at rest with a full battery, but only about 2 minutes during a heavy build, because the battery runs out soon
 anyway. Minutes, shares of the drain and percentages all go quiet exactly when the habit matters most.
 
@@ -26,7 +26,7 @@ anyway. Minutes, shares of the drain and percentages all go quiet exactly when t
   median draw of the last week), so an ordinary day with a full battery reads 1 and full brightness then lasts exactly
   the strictness; only heavier-than-usual work or a low battery raises it. A reference at idle made any real work read
   about twice as scarce. (The pill's time is at the current level.)
-- **√s** amplifies without saturating at one key step: on the reference Mac one step over reads about 8% at rest, about
+- **√s** amplifies without saturating at one key step: on the reference Mac, with a cap of 0.5, one step over reads about 8% at rest, about
   20% when battery is short, while the top steps still look different.
 - **min(1, …)** was preferred to the smoother `1 − (1 − e)^√s`, which never saturates; the simpler form was chosen.
 - The reference uses the battery's full capacity as it is today, read live, so it follows wear by itself.
@@ -45,13 +45,16 @@ anyway. Minutes, shares of the drain and percentages all go quiet exactly when t
 - The pill shows no figure for the budget or the fade: small notes for both (budget left, light still to take off, a
   hold's seconds) helped while tuning and were then removed as noise. The log records each.
 - A pause button pins the brightness until the Mac is plugged in; while pinned it shows a pin, and the cue keeps showing.
-- Bringing the brightness back to the cap by hand turns the pill green and fades it out over a second, a small reward the
-  automatic fade does not get.
+- Back at the cap, the pill fades out like any other. A green fade-out for dimming to the cap by hand was tried and
+  removed: it did little, and a press that slid through the grace zone on its way down often lost it.
+- Silent mode (`silent: true`): no pill, no sound and no announcements at all, while the budget, the fade and the quiet
+  fade run as usual, for when the dimming is wanted without the cue. With no pill there is no pause button; a pause made
+  before going silent lasts until the Mac is plugged in.
 - One sound when the person's own key press takes the level above the grace zone, not when macOS moves the level and
   not on entering the zone.
 - Every change of the pill is animated: it and its button fade in (0.2 s) and out (0.4 s) together; the colored part
   glides to a new width and crossfades to a new color (0.4 s); the text and the button's symbol crossfade
-  (0.15 s); the reward grows green (0.3 s) before it fades. Under Reduce Motion the colored part jumps to its width and
+  (0.15 s). Under Reduce Motion the colored part jumps to its width and
   every fade takes half as long. Stepping changes every half second read as jitter.
 - VoiceOver hears when the cap is crossed, when the color band changes and when the brightness is back at the cap,
   since color alone carries the cue. Only the button takes clicks; the pill lets them through to the window beneath.
@@ -72,15 +75,16 @@ anyway. Minutes, shares of the drain and percentages all go quiet exactly when t
 - A raise during the fade is respected for `holdSeconds` × (1 − 0.8 · cue), 30 s at the smallest cue and 6 s at the
   largest; each further raise in the same fade gets half the hold before it (a press ramping over two readings counts
   once, and a new hold never shortens a running one), so pressing repeatedly is not a free pin.
-- The grace zone: above the cap with e below `graceExcess` (0.1), about one brightness-key step, whatever the battery.
-  It is measured on the brightness alone, not the cue: scarcity grows as the battery drains (about 2 at half charge,
+- The grace zone: up to `graceSteps` (1) brightness-key steps above the cap, whatever the battery and whatever the cap.
+  It is counted in key steps from the cap, not by the cue: scarcity grows as the battery drains (about 2 at half charge,
   with nothing unusual drawing), so a zone scaled by it held a whole key step only above about three-quarters charge
-  and was empty most of a day on battery. There no pill stays and
+  and was empty most of a day on battery. A share of the screen power above the cap was tried next, and held one key
+  step at a cap of 0.5 but not at 0.6, since steps cost more power higher up. There no pill stays and
   no sound plays; 3 s after the last change the screen fades back to the cap at the fade's rate, which takes about 20 s
   from one step over, slow enough to read as settling. The budget is still spent there. It is where most of the noise
   came from: auto-brightness or a restored level landing just over the cap popped the pill up unasked. A raise by hand
   back into the zone within `holdSeconds` of a quiet fade is taken as meant: the pill stays and the budget runs as
-  anywhere above the cap. Once the pill is up it stays until the cue falls a fifth below the zone's edge (unless the
+  anywhere above the cap. Once the pill is up it stays until the level falls a fifth of a step below the zone's edge (unless the
   person lowered it), so small changes nobody made (auto-brightness near the edge) do not make it flicker. A fade that started above the zone
   carries on through it, the pill fading away as it enters. A pause pins the level in the zone too.
 - A sleep refills the budget for its whole length; on the charger nothing is spent.
@@ -123,13 +127,15 @@ wins over the settings for the screen curve. A value that is not a positive numb
 ## Everything is derived
 
 Times and rates come from the cap, the screen curve and six settings (`cap`, `strictnessMinutes`, `refillFactor`,
-`fadeSeconds`, `holdSeconds`, `graceExcess`); none is written into the rule. Changing the cap moves the budget, the fade's rate and the
-reference with it. Values measured on one Mac are defaults with their source named, overridable in the settings file.
+`fadeSeconds`, `holdSeconds`, `graceSteps`); none is written into the rule. Changing the cap moves the budget, the fade's
+rate, the reference and the grace zone with it, so full brightness still lasts the strictness, the fade from full still
+takes `fadeSeconds`, a spent budget still refills in `refillFactor` × the strictness, and the zone is still one key step
+(a test checks all of these at several caps). The default cap is 0.6. The one figure that does not follow the cap is
+the rest of the Mac's draw before it is learned, which was measured with the screen at 0.5. Values measured on one Mac are defaults with their source named, overridable in the settings file.
 
 ## Not yet measured
 
 Whether the screen takes fine brightness levels smoothly or in coarse steps (decides whether the fade looks smooth; each
 half-second step of the fade changes light by about 0.6%, under the 1 to 2% the eye usually notices); whether
 auto-brightness and the quiet fade pull against each other;
-whether the brightness keys count as activity (the helper tells the person's press from macOS's by recent activity);
 how the frosted pill reads over dark and busy backgrounds; whether content changes the reference Mac's screen power.

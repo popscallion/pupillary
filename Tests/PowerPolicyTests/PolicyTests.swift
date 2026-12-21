@@ -2,8 +2,29 @@ import PowerPolicy
 import XCTest
 
 final class PolicyTests: XCTestCase {
-    let p = Policy()   // the defaults, measured on a 13-inch MacBook Air M4
+    // The defaults, measured on a 13-inch MacBook Air M4, with the cap pinned at 0.5 so the reference numbers below
+    // stay fixed; testEveryTimeFollowsTheCap checks the same rules at other caps.
+    let p: Policy = { var q = Policy(); q.settings.cap = 0.5; return q }()
     let step = 0.5 + 1.0 / 16
+
+    func testTheDefaultCapIsSixtyPercent() { XCTAssertEqual(Policy().settings.cap, 0.6) }
+
+    func testEveryTimeFollowsTheCap() {
+        for c in [0.3, 0.5, 0.6, 0.75] {
+            var q = Policy(); q.settings.cap = c
+            XCTAssertEqual(q.excess(c), 0, "cap \(c)"); XCTAssertEqual(q.excess(1), 1, accuracy: 1e-9)
+            XCTAssertEqual(q.secondsToFade(spentWh: 0, at: 1, scarcity: 1)!, 180, accuracy: 0.5, "cap \(c)")
+            XCTAssertNil(q.secondsToFade(spentWh: 0, at: c, scarcity: 1))
+            XCTAssertEqual(q.spend(q.budgetWh, at: c, scarcity: 1, for: 540), 0, accuracy: 1e-9, "cap \(c)")
+            var level = 1.0, t = 0.0
+            while level > c + 1e-6 && t < 1000 { level = q.fade(level, for: 1); t += 1 }
+            XCTAssertEqual(t, 120, accuracy: 2, "cap \(c)")
+            XCTAssertEqual(q.referenceHours(fullWh: 42, idleWatts: 3.57), 42 / (3.57 + q.screen.watts(c)), accuracy: 1e-9)
+            XCTAssertTrue(q.inGrace(level: c + 1.0 / 16), "cap \(c)")          // one key step over is in the zone
+            XCTAssertFalse(q.inGrace(level: c + 2.0 / 16), "cap \(c)")         // two are not
+            XCTAssertFalse(q.inGrace(level: c))
+        }
+    }
 
     func testExcessIsZeroAtTheCapAndOneAtFull() {
         XCTAssertEqual(p.excess(0.5), 0); XCTAssertEqual(p.excess(0.3), 0); XCTAssertEqual(p.excess(1), 1, accuracy: 1e-9)
@@ -67,17 +88,19 @@ final class PolicyTests: XCTestCase {
         XCTAssertEqual(p.hold(cue: 0), 30); XCTAssertEqual(p.hold(cue: 1), 6, accuracy: 1e-9)
         XCTAssertGreaterThan(p.hold(cue: 0.1), p.hold(cue: 0.5))
     }
-    func testTheGraceZoneIsOneKeyStepWhateverTheBattery() {
-        XCTAssertTrue(p.inGrace(level: step))
-        XCTAssertGreaterThan(p.cue(level: step, scarcity: 4), p.settings.graceExcess)   // a short battery's cue is high,
-        XCTAssertTrue(p.inGrace(level: step))                                          // and the step is still in the zone
+    func testTheGraceZoneIsOneKeyStepWhateverTheBatteryOrTheScreen() {
+        XCTAssertTrue(p.inGrace(level: step))                       // the zone takes no scarcity: a short battery
         XCTAssertFalse(p.inGrace(level: 0.5 + 2.0 / 16))            // two steps over
         XCTAssertFalse(p.inGrace(level: 0.5))                       // at the cap is not above it
         XCTAssertFalse(p.inGrace(level: 0.4))
-        var q = p; q.settings.graceExcess = 0
+        XCTAssertFalse(p.inGrace(level: step, margin: 0.8))         // a pill already up leaves a fifth below the edge
+        XCTAssertTrue(p.inGrace(level: 0.5 + 0.04, margin: 0.8))
+        var q = p; q.settings.graceSteps = 0
         XCTAssertFalse(q.inGrace(level: step))                      // 0 turns the zone off
-        var r = p; r.screen.gamma = 2.1                             // a measured curve: one step is still in, two out
+        var r = p; r.screen.gamma = 2.1                             // the screen's curve does not move it
         XCTAssertTrue(r.inGrace(level: step)); XCTAssertFalse(r.inGrace(level: 0.5 + 2.0 / 16))
+        var w = p; w.settings.graceSteps = 2
+        XCTAssertTrue(w.inGrace(level: 0.5 + 2.0 / 16))
     }
     func testDrawEstimatorTakesTheMedianOfCleanMinutes() {
         var d = DrawEstimator()
